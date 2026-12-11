@@ -109,12 +109,12 @@ export default function ArtifactsPage() {
               <p className="font-semibold">{report.eligibility_statistics?.eligible_count ?? 0}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500">Est. Time Saved (Estimate)</p>
-              <p className="font-semibold">{report.estimated_manual_time_saved?.estimated_minutes ?? 0} mins</p>
+              <p className="text-xs text-slate-500">Est. Manual Workload (Estimate)</p>
+              <p className="font-semibold">{report.estimated_manual_workload?.estimated_minutes ?? 0} mins</p>
             </div>
           </div>
           <p className="text-xs text-slate-500">
-            Assumption: {report.estimated_manual_time_saved?.assumptions}
+            Assumption: {report.estimated_manual_workload?.assumptions}
           </p>
         </div>
       )}

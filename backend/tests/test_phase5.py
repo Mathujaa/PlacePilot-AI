@@ -159,7 +159,10 @@ def test_full_approved_workflow_artifacts_and_downloads(phase5_app):
     assert rep_res.status_code == 200
     report = rep_res.get_json()["report"]
     assert report["eligibility_statistics"]["total_evaluated"] == 32
-    assert report["estimated_manual_time_saved"]["label"] == "ESTIMATE"
+    assert report["estimated_manual_workload"]["label"] == "ESTIMATE"
+
+    # Verify ICS DTSTART uses parsed recruitment datetime (2026-12-18 10:00 AM IST -> 04:30 UTC)
+    assert b"DTSTART:20261218T043000Z" in dl_ics.data
 
     # Directory traversal prevention
     sf = phase5_app.extensions["session_factory"]

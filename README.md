@@ -83,6 +83,11 @@ docker compose up --build -d
 
 ---
 
+## Real Workflow Evidence (Live Gemini)
+- **Model:** `gemini-3.5-flash-lite`
+- **Dataset:** 32 synthetic students evaluated (**18 eligible**, **14 ineligible**, **0 needs review**, **56.25% eligibility rate**)
+- **Artifacts Generated:** 4-sheet `.xlsx` eligibility workbook, `.ics` calendar event (`DTSTART:20261218T043000Z`), and `.eml` sample personalized notification draft
+
 ## Test Results
 - **Backend (`pytest tests -v`):** **30 passed**
 - **Frontend (`npm test`):** **4 passed**

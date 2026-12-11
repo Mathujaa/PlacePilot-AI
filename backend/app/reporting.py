@@ -202,7 +202,7 @@ def generate_execution_report_for_job(
             }
             for a in artifacts
         ],
-        "estimated_manual_time_saved": {
+        "estimated_manual_workload": {
             "estimated_minutes": 45,
             "label": "ESTIMATE",
             "assumptions": "Estimated 1 min/student for manual eligibility screening + 13 mins for sheet/calendar/email drafting.",

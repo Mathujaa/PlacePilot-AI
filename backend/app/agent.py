@@ -265,6 +265,7 @@ class PlacePilotAgent:
                 job.current_step += 1
                 continue
 
+            tool_started_at = datetime.now(timezone.utc)
             try:
                 raw_args = dict(step.get("arguments") or {})
                 if tool_name == "read_agent_memory":
@@ -303,6 +304,7 @@ class PlacePilotAgent:
                         output=validated_out,
                         status="SUCCEEDED",
                         idempotency_key=idem_key,
+                        started_at=tool_started_at,
                         completed_at=datetime.now(timezone.utc),
                     )
                 )
@@ -311,6 +313,7 @@ class PlacePilotAgent:
                 existing_exec.output = validated_out
                 existing_exec.status = "SUCCEEDED"
                 existing_exec.error_details = None
+                existing_exec.started_at = tool_started_at
                 existing_exec.completed_at = datetime.now(timezone.utc)
             step["status"] = "COMPLETED"
             job.current_step += 1

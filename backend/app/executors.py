@@ -1,9 +1,12 @@
 import os
+import re
 import smtplib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
+from dateutil import parser as dateutil_parser
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from sqlalchemy import select
@@ -258,6 +261,18 @@ def create_calendar_event_for_drive(
     description = (preview.get("description") or "").replace("\n", "\\n")
     location = (preview.get("venue_or_meeting_details") or "TBD").replace("\n", " ")
     dt_raw = preview.get("datetime") or ""
+    tz_name = preview.get("timezone") or "UTC"
+
+    cleaned_dt = re.sub(r"\b(IST|UTC|GMT)\b", "", dt_raw, flags=re.IGNORECASE).strip()
+    try:
+        parsed_dt = dateutil_parser.parse(cleaned_dt)
+    except Exception as exc:
+        raise ValueError(f"Unable to parse recruitment datetime '{dt_raw}'; refusing to substitute current time.") from exc
+
+    if parsed_dt.tzinfo is None:
+        parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(tz_name))
+    dt_start_utc = parsed_dt.astimezone(timezone.utc)
+    dt_end_utc = dt_start_utc + timedelta(hours=1)
 
     ics_lines = [
         "BEGIN:VCALENDAR",
@@ -266,9 +281,10 @@ def create_calendar_event_for_drive(
         "BEGIN:VEVENT",
         f"UID:{uid}",
         f"DTSTAMP:{now_utc}",
-        f"DTSTART:{now_utc}",
+        f"DTSTART:{dt_start_utc.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTEND:{dt_end_utc.strftime('%Y%m%dT%H%M%SZ')}",
         f"SUMMARY:{summary}",
-        f"DESCRIPTION:{description}\\nScheduled: {dt_raw} ({preview.get('timezone', 'UTC')})",
+        f"DESCRIPTION:{description}\\nScheduled: {dt_raw} ({tz_name})",
         f"LOCATION:{location}",
         "END:VEVENT",
         "END:VCALENDAR",
@@ -342,7 +358,8 @@ def send_test_email_for_drive(
     msg["Subject"] = sample_subject
     msg["From"] = smtp_from
     msg["To"] = target_recipient
-    msg.set_content(sample_body)
+    msg["X-PlacePilot-Draft-Type"] = "Sample Personalized Notification Draft"
+    msg.set_content(f"[SAMPLE PERSONALIZED NOTIFICATION DRAFT]\n\n{sample_body}")
 
     if not smtp_host and smtp_client_factory is None:
         out_dir = get_artifacts_dir(artifacts_dir)
