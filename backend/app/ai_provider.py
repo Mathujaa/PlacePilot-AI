@@ -241,10 +241,26 @@ class MockAIProvider(AIProvider):
             ),
             PlanStep(
                 step_id="step_4",
+                tool_name="prepare_notifications",
+                purpose="Prepare personalized notification drafts for eligible students",
+                arguments={},
+                dependencies=["step_3"],
+                requires_approval=False,
+            ),
+            PlanStep(
+                step_id="step_5",
+                tool_name="prepare_calendar_event",
+                purpose="Prepare calendar event preview for recruitment drive",
+                arguments={},
+                dependencies=["step_3"],
+                requires_approval=False,
+            ),
+            PlanStep(
+                step_id="step_6",
                 tool_name="request_approval",
                 purpose="Request coordinator approval before external actions",
                 arguments={},
-                dependencies=["step_3"],
+                dependencies=["step_4", "step_5"],
                 requires_approval=True,
             ),
         ]

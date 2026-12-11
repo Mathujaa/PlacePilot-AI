@@ -93,8 +93,8 @@ def test_analyze_extraction_planning_and_safe_tool_execution(phase3_app):
     analyze_res = client.post(f"/api/drives/{drive_id}/analyze")
     assert analyze_res.status_code == 200
     body = analyze_res.get_json()
-    # Pauses at step_3 (evaluate_eligibility, unavailable in Phase 3)
-    assert body["result"]["paused_reason"] == "TOOL_UNAVAILABLE:evaluate_eligibility"
+    # Pauses at step_6 (request_approval) after executing available Phase 3 & 4 tools
+    assert body["result"]["paused_reason"] == "APPROVAL_REQUIRED"
 
     req_res = client.get(f"/api/drives/{drive_id}/requirements")
     assert req_res.status_code == 200
@@ -104,12 +104,18 @@ def test_analyze_extraction_planning_and_safe_tool_execution(phase3_app):
 
     plan_res = client.get(f"/api/jobs/{job_id}/plan")
     assert plan_res.status_code == 200
-    assert len(plan_res.get_json()["execution_plan"]["steps"]) == 4
+    assert len(plan_res.get_json()["execution_plan"]["steps"]) == 6
 
     tools_res = client.get(f"/api/jobs/{job_id}/tools")
     assert tools_res.status_code == 200
     execs = tools_res.get_json()["tool_executions"]
-    assert [e["tool_name"] for e in execs] == ["get_students", "write_agent_memory"]
+    assert [e["tool_name"] for e in execs] == [
+        "get_students",
+        "write_agent_memory",
+        "evaluate_eligibility",
+        "prepare_notifications",
+        "prepare_calendar_event",
+    ]
     assert all(e["status"] == "SUCCEEDED" for e in execs)
 
     # Verify memory persisted

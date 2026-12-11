@@ -6,10 +6,13 @@ from app.agent import AgentExecutionError, PlacePilotAgent
 from app.ai_provider import AIProviderError, GeminiAIProvider
 from app.db import session_scope
 from app.document_processor import DocumentProcessingError, extract_text_from_upload
+from app.eligibility import normalize_department
 from app.models import (
     AgentJob,
+    AgentMemory,
     Approval,
     AuditLog,
+    EligibilityResult,
     RecruitmentDrive,
     Student,
     ToolExecution,
@@ -97,7 +100,7 @@ def health_check():
     return jsonify({
         "status": "ok",
         "service": "PlacePilot AI Backend",
-        "phase": 3,
+        "phase": 4,
     }), 200
 
 
@@ -386,3 +389,137 @@ def get_job_tools(job_id: int):
                 for e in execs
             ],
         }), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/eligibility")
+def get_drive_eligibility(drive_id: int):
+    status_filter = request.args.get("status")
+    dept_filter = normalize_department(request.args.get("department"))
+
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+
+        stmt = (
+            select(EligibilityResult, Student)
+            .join(Student, EligibilityResult.student_id == Student.id)
+            .where(EligibilityResult.recruitment_drive_id == drive_id)
+            .order_by(Student.registration_number.asc())
+        )
+        if status_filter:
+            stmt = stmt.where(EligibilityResult.eligibility_status == status_filter.upper())
+
+        rows = session.execute(stmt).all()
+        results = []
+        for er, student in rows:
+            if dept_filter and normalize_department(student.department) != dept_filter:
+                continue
+            results.append({
+                "student_id": student.id,
+                "registration_number": student.registration_number,
+                "name": student.name,
+                "department": student.department,
+                "cgpa": student.cgpa,
+                "graduation_year": student.graduation_year,
+                "active_backlogs": student.active_backlogs,
+                "eligibility_status": er.eligibility_status,
+                "reasons": er.reasons,
+                "evaluated_at": er.evaluated_at.isoformat() if er.evaluated_at else None,
+            })
+
+        return jsonify({
+            "drive_id": drive_id,
+            "total": len(results),
+            "results": results,
+        }), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/eligibility/summary")
+def get_drive_eligibility_summary(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+
+        rows = session.execute(
+            select(EligibilityResult, Student)
+            .join(Student, EligibilityResult.student_id == Student.id)
+            .where(EligibilityResult.recruitment_drive_id == drive_id)
+        ).all()
+
+        total = len(rows)
+        eligible = 0
+        ineligible = 0
+        needs_review = 0
+        dept_breakdown: dict[str, dict[str, int]] = {}
+        criteria_failures: dict[str, int] = {}
+
+        for er, student in rows:
+            st = er.eligibility_status
+            if st == "ELIGIBLE":
+                eligible += 1
+            elif st == "INELIGIBLE":
+                ineligible += 1
+            else:
+                needs_review += 1
+
+            dept = normalize_department(student.department) or "UNKNOWN"
+            if dept not in dept_breakdown:
+                dept_breakdown[dept] = {"ELIGIBLE": 0, "INELIGIBLE": 0, "NEEDS_REVIEW": 0}
+            dept_breakdown[dept][st] += 1
+
+            for fc in (er.reasons or {}).get("failed_criteria", []):
+                criteria_failures[fc] = criteria_failures.get(fc, 0) + 1
+
+        pct = round((eligible / total) * 100.0, 2) if total > 0 else 0.0
+        return jsonify({
+            "drive_id": drive_id,
+            "total_evaluated": total,
+            "eligible_count": eligible,
+            "ineligible_count": ineligible,
+            "needs_review_count": needs_review,
+            "eligibility_percentage": pct,
+            "department_breakdown": dept_breakdown,
+            "criteria_failure_counts": criteria_failures,
+        }), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/notifications")
+def get_drive_notifications(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+        mem = session.scalar(
+            select(AgentMemory).where(
+                AgentMemory.recruitment_drive_id == drive_id,
+                AgentMemory.scope == "preparation",
+                AgentMemory.memory_key == "notifications_draft",
+            )
+        )
+        return jsonify(
+            mem.structured_value if mem else {"drive_id": drive_id, "total_drafts": 0, "drafts": []}
+        ), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/calendar-preview")
+def get_drive_calendar_preview(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+        mem = session.scalar(
+            select(AgentMemory).where(
+                AgentMemory.recruitment_drive_id == drive_id,
+                AgentMemory.scope == "preparation",
+                AgentMemory.memory_key == "calendar_preview",
+            )
+        )
+        return jsonify(
+            mem.structured_value if mem else {"drive_id": drive_id, "prepared": False}
+        ), 200

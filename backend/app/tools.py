@@ -3,7 +3,10 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models import AgentMemory, Student
+from app.ai_schemas import RecruitmentRequirements
+from app.eligibility import evaluate_drive_eligibility
+from app.models import AgentMemory, RecruitmentDrive, Student
+from app.preparers import prepare_calendar_event_for_drive, prepare_notifications_for_drive
 
 
 class ToolUnavailableError(RuntimeError):
@@ -119,6 +122,38 @@ def _handle_write_memory(session: Session, drive_id: int, args: dict[str, Any]) 
     return out.model_dump()
 
 
+def _handle_evaluate_eligibility(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    drive = session.get(RecruitmentDrive, drive_id)
+    if not drive or not drive.extracted_requirements:
+        raise ValueError("Extracted requirements not found for drive.")
+    reqs = RecruitmentRequirements(**drive.extracted_requirements)
+    summary = evaluate_drive_eligibility(session, drive_id, reqs)
+    return {
+        "total_evaluated": summary["total_evaluated"],
+        "eligible_count": summary["eligible_count"],
+        "ineligible_count": summary["ineligible_count"],
+        "needs_review_count": summary["needs_review_count"],
+        "eligibility_percentage": summary["eligibility_percentage"],
+    }
+
+
+def _handle_prepare_notifications(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    payload = prepare_notifications_for_drive(session, drive_id)
+    return {
+        "drive_id": payload["drive_id"],
+        "total_drafts": payload["total_drafts"],
+    }
+
+
+def _handle_prepare_calendar_event(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    preview = prepare_calendar_event_for_drive(session, drive_id)
+    return {
+        "drive_id": preview["drive_id"],
+        "prepared": preview["prepared"],
+        "event_type": preview["event_type"],
+    }
+
+
 def build_tool_registry() -> dict[str, ToolContract]:
     contracts = [
         ToolContract(
@@ -162,7 +197,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="EVALUATE_ELIGIBILITY",
             side_effect="INTERNAL_STATE",
             requires_approval=False,
-            available=False,
+            available=True,
+            handler=_handle_evaluate_eligibility,
         ),
         ToolContract(
             name="prepare_notifications",
@@ -172,7 +208,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="PREPARE_NOTIFICATIONS",
             side_effect="INTERNAL_STATE",
             requires_approval=False,
-            available=False,
+            available=True,
+            handler=_handle_prepare_notifications,
         ),
         ToolContract(
             name="prepare_calendar_event",
@@ -182,7 +219,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="PREPARE_CALENDAR",
             side_effect="INTERNAL_STATE",
             requires_approval=False,
-            available=False,
+            available=True,
+            handler=_handle_prepare_calendar_event,
         ),
         ToolContract(
             name="export_recruitment_sheet",
