@@ -40,12 +40,31 @@ PlacePilot AI is an autonomous campus recruitment workflow agent that converts u
 
 ## 4. Database Design (SQLite + SQLAlchemy)
 
-- **`notices`**: Uploaded recruitment notices, raw text, content hash (for duplicate detection), extracted JSON criteria.
-- **`workflows`**: Agent execution plans, current state (`PLANNED`, `AWAITING_APPROVAL`, `RUNNING`, `COMPLETED`, `FAILED`).
-- **`eligibility_results`**: Per-student evaluation outcome (`eligible` boolean, explanation string) linked to `workflow_id`.
-- **`approval_requests`**: Pending/approved/rejected external actions with payload, idempotency key, and coordinator decision timestamp.
-- **`jobs`**: Persistent SQLite-backed job queue (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `RETRYING`) with `idempotency_key` and `attempts`.
-- **`audit_logs`**: Immutable structured log of every agent step, tool call, approval decision, and execution outcome.
+SQLite is configured with `PRAGMA foreign_keys=ON` and `PRAGMA journal_mode=WAL` in `backend/app/db.py`.
+
+- **`students`**: Synthetic student records (`registration_number` unique, `cgpa` in `[0, 10]`, `active_backlogs >= 0`, `skills` JSON).
+- **`recruitment_drives`**: Uploaded recruitment notices, `notice_content_hash` (unique SHA-256 for duplicate prevention), extracted JSON criteria, and status.
+- **`agent_jobs`**: Persistent workflow jobs (`QUEUED`, `RUNNING`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`, `COMPLETED`, `FAILED`, `CANCELLED`), `current_step`, `idempotency_key` (unique), `attempt_count`, `max_retries`.
+- **`eligibility_results`**: Per-student evaluation outcome (`eligibility_status`, `reasons` JSON) with unique `(recruitment_drive_id, student_id)` constraint.
+- **`approvals`**: Human-in-the-loop approval requests (`proposed_actions`, `action_payload_hash`, `status`, `approver_id`, `decision_at`, `reason`).
+- **`tool_executions`**: Tool call records with `idempotency_key` (unique), `validated_input`, `output`, `status`, and `error_details`.
+- **`audit_logs`**: Immutable structured log of every agent step, tool call, approval decision, and execution outcome (no secrets/credentials).
+- **`agent_memory`**: Persistent key-value memory scoped by `(recruitment_drive_id, scope, memory_key)`.
+
+### Workflow State Transitions (`backend/app/workflow.py`)
+- `QUEUED` -> `RUNNING`, `CANCELLED`, `FAILED`
+- `RUNNING` -> `PENDING_APPROVAL`, `COMPLETED`, `FAILED`, `CANCELLED`
+- `PENDING_APPROVAL` -> `APPROVED`, `REJECTED`, `CANCELLED`
+- `APPROVED` -> `RUNNING`, `FAILED`, `CANCELLED`
+- `FAILED` -> `QUEUED` (retry)
+- `REJECTED`, `COMPLETED`, `CANCELLED` -> terminal states (no further transitions)
+
+### Phase 2 REST API Endpoints (`backend/app/routes.py`)
+- `GET /api/health`
+- `GET /api/students`
+- `GET /api/drives`, `GET /api/drives/<id>`, `POST /api/drives`
+- `GET /api/jobs`, `GET /api/jobs/<id>`, `GET /api/jobs/<id>/logs`, `GET /api/jobs/<id>/approvals`
+- `GET /api/dashboard/stats`
 
 ---
 
