@@ -103,6 +103,18 @@ class GeminiAIProvider(AIProvider):
                 msg = str(exc).lower()
                 if "timeout" in msg or "deadline" in msg:
                     last_err = AITimeoutError("Gemini request timed out.")
+                elif "404" in msg or "not_found" in msg:
+                    last_err = AIProviderError(
+                        f"Gemini model '{self.model}' not found or unavailable (404 NOT_FOUND)."
+                    )
+                elif "429" in msg or "resource_exhausted" in msg or "quota" in msg:
+                    last_err = AIProviderError(
+                        "Gemini API quota or rate limit exceeded (429 RESOURCE_EXHAUSTED)."
+                    )
+                elif "401" in msg or "403" in msg or "api_key_invalid" in msg or "permission_denied" in msg:
+                    last_err = AIProviderError(
+                        "Gemini API authentication failed (401/403)."
+                    )
                 else:
                     last_err = AIProviderError("Gemini request failed.")
                 if attempt >= self.max_retries:
