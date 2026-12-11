@@ -1,0 +1,14 @@
+# PlacePilot AI — 10-Phase Development Plan
+
+| Phase | Title | Key Deliverables | Acceptance Criteria |
+|---|---|---|---|
+| **1** | **Project Setup & Architecture** | Repo, directory structure, Flask + Vite/Tailwind setup, `.env.example`, synthetic CSV (30+ students), sample notice, `architecture.md`, `development-plan.md`, smoke tests | Backend `/api/health` returns 200; Frontend connects and displays health; `pytest` & `vitest` pass; Git commit created |
+| **2** | **Database Models & Persistent Memory** | SQLAlchemy models (`notices`, `workflows`, `eligibility_results`, `approval_requests`, `jobs`, `audit_logs`), DB init, idempotency & duplicate notice hash checks | Tables created cleanly in SQLite; duplicate notice hash rejected/flagged; unit tests pass |
+| **3** | **Document Ingestion & Schema Extraction** | PyMuPDF PDF/TXT extractor, Gemini `google-genai` integration, Pydantic schema validation, untrusted-input isolation | Sample notice PDF/TXT extracted and parsed into valid JSON schema; invalid/malformed LLM output handled gracefully |
+| **4** | **Deterministic Eligibility Engine** | Pandas-based eligibility tool reading `data/students.csv`, objective rule evaluation, per-student explanations | All 30+ students evaluated accurately with clear pass/fail reasons; unit tests verify edge cases (CGPA, backlogs, year, dept) |
+| **5** | **Agent Planner & Tool Registry** | Explicit tool allowlist, agent loop generating multi-step execution plan, audit logging of every step | Agent produces valid plan from extracted criteria; disallowed tools are rejected; audit logs recorded |
+| **6** | **Human-in-the-Loop Approval Queue** | API endpoints & UI for reviewing drafted notifications, calendar events, and spreadsheet exports; approve/reject controls | External actions remain blocked until approved; coordinator can approve/reject individual or batch actions |
+| **7** | **Persistent Job Queue & Background Worker** | SQLite-backed job queue, Python worker process, idempotency enforcement, retry & failure handling | Approved actions execute asynchronously; duplicate job keys are skipped; failures logged clearly |
+| **8** | **External Action Executors** | Test email sender/logger, `.ics` calendar generator, OpenPyXL recruitment spreadsheet exporter | Approved actions produce real `.ics` / `.xlsx` artifacts and clearly labeled email logs; no fake successes |
+| **9** | **Coordinator Dashboard & Metrics UI** | Full React dashboard: upload notice, view plan, inspect eligibility table, approve actions, view audit logs & time-saved metrics | End-to-end workflow works smoothly in browser; clear status indicators and error states |
+| **10** | **End-to-End Testing, Polish & Demo Prep** | Full integration tests, edge-case hardening, README & demo script, final verification | All `pytest` and `vitest` suites pass; full demo run from notice upload to executed workflow succeeds |
