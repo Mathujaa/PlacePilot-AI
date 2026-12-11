@@ -294,17 +294,24 @@ class PlacePilotAgent:
                 self._log(session, job.id, "TOOL_FAILED", tool_name, str(exc), "FAILED")
                 raise AgentExecutionError(f"Tool {tool_name} failed: {exc}") from exc
 
-            session.add(
-                ToolExecution(
-                    agent_job_id=job.id,
-                    tool_name=tool_name,
-                    validated_input=validated_in,
-                    output=validated_out,
-                    status="SUCCEEDED",
-                    idempotency_key=idem_key,
-                    completed_at=datetime.now(timezone.utc),
+            if existing_exec is None:
+                session.add(
+                    ToolExecution(
+                        agent_job_id=job.id,
+                        tool_name=tool_name,
+                        validated_input=validated_in,
+                        output=validated_out,
+                        status="SUCCEEDED",
+                        idempotency_key=idem_key,
+                        completed_at=datetime.now(timezone.utc),
+                    )
                 )
-            )
+            else:
+                existing_exec.validated_input = validated_in
+                existing_exec.output = validated_out
+                existing_exec.status = "SUCCEEDED"
+                existing_exec.error_details = None
+                existing_exec.completed_at = datetime.now(timezone.utc)
             step["status"] = "COMPLETED"
             job.current_step += 1
             tool_calls += 1
