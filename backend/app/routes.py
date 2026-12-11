@@ -1,5 +1,8 @@
 import hashlib
-from flask import Blueprint, current_app, jsonify, request
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from flask import Blueprint, current_app, jsonify, request, send_file
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from app.agent import AgentExecutionError, PlacePilotAgent
@@ -7,10 +10,12 @@ from app.ai_provider import AIProviderError, GeminiAIProvider
 from app.db import session_scope
 from app.document_processor import DocumentProcessingError, extract_text_from_upload
 from app.eligibility import normalize_department
+from app.executors import get_artifacts_dir
 from app.models import (
     AgentJob,
     AgentMemory,
     Approval,
+    Artifact,
     AuditLog,
     EligibilityResult,
     RecruitmentDrive,
@@ -18,6 +23,7 @@ from app.models import (
     ToolExecution,
 )
 from app.schemas import CreateDriveRequest
+from app.workflow import InvalidStateTransitionError, JobStatus, transition_job_state
 
 api_bp = Blueprint("api", __name__)
 
@@ -100,7 +106,7 @@ def health_check():
     return jsonify({
         "status": "ok",
         "service": "PlacePilot AI Backend",
-        "phase": 4,
+        "phase": 5,
     }), 200
 
 
@@ -523,3 +529,219 @@ def get_drive_calendar_preview(drive_id: int):
         return jsonify(
             mem.structured_value if mem else {"drive_id": drive_id, "prepared": False}
         ), 200
+
+
+def _require_coordinator_auth():
+    expected = os.getenv("COORDINATOR_TOKEN", "").strip()
+    provided = (request.headers.get("X-Coordinator-Token") or "").strip()
+    if not expected or provided != expected:
+        return jsonify({"error": "Unauthorized", "message": "Valid coordinator token required"}), 401
+    return None
+
+
+@api_bp.get("/api/approvals/pending")
+def list_pending_approvals():
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        rows = session.scalars(
+            select(Approval).where(Approval.status == "PENDING_APPROVAL").order_by(Approval.id.asc())
+        ).all()
+        return jsonify({"approvals": [_serialize_approval(a) for a in rows], "total": len(rows)}), 200
+
+
+@api_bp.get("/api/approvals/<int:approval_id>")
+def get_approval(approval_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        approval = session.get(Approval, approval_id)
+        if not approval:
+            return jsonify({"error": "Not Found", "message": "Approval not found"}), 404
+        return jsonify({"approval": _serialize_approval(approval)}), 200
+
+
+@api_bp.post("/api/approvals/<int:approval_id>/approve")
+def approve_action(approval_id: int):
+    auth_err = _require_coordinator_auth()
+    if auth_err:
+        return auth_err
+
+    body = request.get_json(silent=True) or {}
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        approval = session.get(Approval, approval_id)
+        if not approval:
+            return jsonify({"error": "Not Found", "message": "Approval not found"}), 404
+        if approval.status != "PENDING_APPROVAL":
+            return jsonify({"error": "Conflict", "message": f"Approval already {approval.status}"}), 409
+
+        job = session.get(AgentJob, approval.agent_job_id)
+        if not job or job.status != JobStatus.PENDING_APPROVAL.value:
+            return jsonify({"error": "Conflict", "message": "Job is not awaiting approval"}), 409
+
+        approval.status = "APPROVED"
+        approval.approver_id = body.get("approver_id") or "coordinator"
+        approval.reason = body.get("reason")
+        approval.decision_at = datetime.now(timezone.utc)
+
+        transition_job_state(job, JobStatus.APPROVED)
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        if drive:
+            drive.status = JobStatus.APPROVED.value
+
+        session.add(
+            AuditLog(
+                agent_job_id=job.id,
+                event_type="APPROVAL_DECISION",
+                action="approve",
+                decision_summary=f"Approved by {approval.approver_id}.",
+                status="SUCCESS",
+                sanitized_metadata={"approval_id": approval.id},
+            )
+        )
+        session.flush()
+        return jsonify({"approval": _serialize_approval(approval), "job": _serialize_job(job)}), 200
+
+
+@api_bp.post("/api/approvals/<int:approval_id>/reject")
+def reject_action(approval_id: int):
+    auth_err = _require_coordinator_auth()
+    if auth_err:
+        return auth_err
+
+    body = request.get_json(silent=True) or {}
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        approval = session.get(Approval, approval_id)
+        if not approval:
+            return jsonify({"error": "Not Found", "message": "Approval not found"}), 404
+        if approval.status != "PENDING_APPROVAL":
+            return jsonify({"error": "Conflict", "message": f"Approval already {approval.status}"}), 409
+
+        job = session.get(AgentJob, approval.agent_job_id)
+        if not job or job.status != JobStatus.PENDING_APPROVAL.value:
+            return jsonify({"error": "Conflict", "message": "Job is not awaiting approval"}), 409
+
+        approval.status = "REJECTED"
+        approval.approver_id = body.get("approver_id") or "coordinator"
+        approval.reason = body.get("reason") or "Rejected by coordinator"
+        approval.decision_at = datetime.now(timezone.utc)
+
+        transition_job_state(job, JobStatus.REJECTED)
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        if drive:
+            drive.status = JobStatus.REJECTED.value
+
+        session.add(
+            AuditLog(
+                agent_job_id=job.id,
+                event_type="APPROVAL_DECISION",
+                action="reject",
+                decision_summary=f"Rejected by {approval.approver_id}.",
+                status="SUCCESS",
+                sanitized_metadata={"approval_id": approval.id},
+            )
+        )
+        session.flush()
+        return jsonify({"approval": _serialize_approval(approval), "job": _serialize_job(job)}), 200
+
+
+@api_bp.post("/api/jobs/<int:job_id>/resume")
+def resume_approved_job(job_id: int):
+    auth_err = _require_coordinator_auth()
+    if auth_err:
+        return auth_err
+
+    provider = current_app.extensions.get("ai_provider")
+    if provider is None:
+        try:
+            provider = GeminiAIProvider()
+        except AIProviderError as exc:
+            return jsonify({"error": "AI Configuration Error", "message": str(exc)}), 503
+
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        if job.status != JobStatus.APPROVED.value:
+            return jsonify({"error": "Conflict", "message": f"Cannot resume job in state {job.status}"}), 409
+
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        agent = PlacePilotAgent(ai_provider=provider)
+        try:
+            result = agent.analyze_and_plan(session, drive, job)
+        except (AgentExecutionError, InvalidStateTransitionError) as exc:
+            return jsonify({"error": "Agent Execution Error", "message": str(exc)}), 422
+
+        return jsonify({"job": _serialize_job(job), "result": result}), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/artifacts")
+def list_drive_artifacts(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+        items = session.scalars(
+            select(Artifact).where(Artifact.recruitment_drive_id == drive_id).order_by(Artifact.id.asc())
+        ).all()
+        return jsonify({
+            "drive_id": drive_id,
+            "artifacts": [
+                {
+                    "id": a.id,
+                    "artifact_type": a.artifact_type,
+                    "filename": a.filename,
+                    "mime_type": a.mime_type,
+                    "size_bytes": a.size_bytes,
+                    "created_at": a.created_at.isoformat() if a.created_at else None,
+                }
+                for a in items
+            ],
+        }), 200
+
+
+@api_bp.get("/api/artifacts/<int:artifact_id>/download")
+def download_artifact(artifact_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        artifact = session.get(Artifact, artifact_id)
+        if not artifact:
+            return jsonify({"error": "Not Found", "message": "Artifact not found"}), 404
+
+        base_dir = get_artifacts_dir().resolve()
+        target_path = Path(artifact.file_path).resolve()
+        try:
+            target_path.relative_to(base_dir)
+        except ValueError:
+            return jsonify({"error": "Forbidden", "message": "Invalid artifact path"}), 403
+
+        if not target_path.exists():
+            return jsonify({"error": "Not Found", "message": "Artifact file missing on disk"}), 404
+
+        return send_file(
+            target_path,
+            mimetype=artifact.mime_type,
+            as_attachment=True,
+            download_name=artifact.filename,
+        )
+
+
+@api_bp.get("/api/jobs/<int:job_id>/report")
+def get_job_report(job_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        mem = session.scalar(
+            select(AgentMemory).where(
+                AgentMemory.recruitment_drive_id == job.recruitment_drive_id,
+                AgentMemory.scope == "reporting",
+                AgentMemory.memory_key == "execution_report",
+            )
+        )
+        if not mem:
+            return jsonify({"error": "Not Found", "message": "Execution report not generated yet"}), 404
+        return jsonify({"job_id": job_id, "report": mem.structured_value}), 200

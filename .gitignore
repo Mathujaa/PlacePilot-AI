@@ -26,3 +26,7 @@ frontend/.vite/
 *.log
 .DS_Store
 Thumbs.db
+
+# Generated Artifacts
+artifacts/
+backend/artifacts/

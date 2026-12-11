@@ -1,0 +1,165 @@
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from app.models import (
+    AgentJob,
+    AgentMemory,
+    Approval,
+    Artifact,
+    AuditLog,
+    EligibilityResult,
+    RecruitmentDrive,
+    ToolExecution,
+)
+
+
+def create_approval_request_for_job(
+    session: Session,
+    drive_id: int,
+    job_id: int,
+    proposed_actions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    existing = session.scalar(
+        select(Approval).where(
+            Approval.agent_job_id == job_id,
+            Approval.status.in_(["PENDING_APPROVAL", "APPROVED"]),
+        )
+    )
+    if existing:
+        return {
+            "approval_id": existing.id,
+            "status": existing.status,
+            "reused": True,
+        }
+
+    actions = proposed_actions or [
+        {"tool_name": "export_recruitment_sheet", "description": "Generate 4-sheet Excel eligibility report"},
+        {"tool_name": "create_calendar_event", "description": "Generate importable .ics calendar event"},
+        {"tool_name": "send_test_email", "description": "Send test notification to authorized demo recipient"},
+    ]
+    canonical = json.dumps(actions, sort_keys=True)
+    payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    approval = Approval(
+        agent_job_id=job_id,
+        proposed_actions=actions,
+        action_payload_hash=payload_hash,
+        status="PENDING_APPROVAL",
+    )
+    session.add(approval)
+    session.flush()
+    return {
+        "approval_id": approval.id,
+        "status": approval.status,
+        "action_payload_hash": payload_hash,
+        "reused": False,
+    }
+
+
+def generate_execution_report_for_job(
+    session: Session,
+    drive_id: int,
+    job_id: int,
+) -> dict[str, Any]:
+    drive = session.get(RecruitmentDrive, drive_id)
+    job = session.get(AgentJob, job_id)
+    if not drive or not job:
+        raise ValueError("Drive or Job not found for execution report.")
+
+    elig_rows = session.scalars(
+        select(EligibilityResult).where(EligibilityResult.recruitment_drive_id == drive_id)
+    ).all()
+    total_eval = len(elig_rows)
+    eligible_count = sum(1 for r in elig_rows if r.eligibility_status == "ELIGIBLE")
+    ineligible_count = sum(1 for r in elig_rows if r.eligibility_status == "INELIGIBLE")
+    needs_review_count = sum(1 for r in elig_rows if r.eligibility_status == "NEEDS_REVIEW")
+
+    execs = session.scalars(
+        select(ToolExecution).where(ToolExecution.agent_job_id == job_id).order_by(ToolExecution.id.asc())
+    ).all()
+    approvals = session.scalars(
+        select(Approval).where(Approval.agent_job_id == job_id).order_by(Approval.id.desc())
+    ).all()
+    artifacts = session.scalars(
+        select(Artifact).where(Artifact.agent_job_id == job_id).order_by(Artifact.id.asc())
+    ).all()
+    logs = session.scalars(
+        select(AuditLog).where(AuditLog.agent_job_id == job_id).order_by(AuditLog.id.asc())
+    ).all()
+
+    duration_seconds = None
+    if job.started_at:
+        end_ts = job.completed_at or datetime.now(timezone.utc)
+        started = job.started_at if job.started_at.tzinfo else job.started_at.replace(tzinfo=timezone.utc)
+        ended = end_ts if end_ts.tzinfo else end_ts.replace(tzinfo=timezone.utc)
+        duration_seconds = round((ended - started).total_seconds(), 3)
+
+    report = {
+        "drive": {
+            "id": drive.id,
+            "company_name": drive.company_name,
+            "job_role": drive.job_role,
+            "status": drive.status,
+        },
+        "job": {
+            "id": job.id,
+            "status": job.status,
+            "execution_duration_seconds": duration_seconds,
+        },
+        "eligibility_statistics": {
+            "total_evaluated": total_eval,
+            "eligible_count": eligible_count,
+            "ineligible_count": ineligible_count,
+            "needs_review_count": needs_review_count,
+        },
+        "approval_status": approvals[0].status if approvals else "NONE",
+        "tool_executions": [
+            {
+                "tool_name": e.tool_name,
+                "status": e.status,
+                "error_details": e.error_details,
+                "completed_at": e.completed_at.isoformat() if e.completed_at else None,
+            }
+            for e in execs
+        ],
+        "artifacts": [
+            {
+                "id": a.id,
+                "artifact_type": a.artifact_type,
+                "filename": a.filename,
+                "size_bytes": a.size_bytes,
+            }
+            for a in artifacts
+        ],
+        "estimated_manual_time_saved": {
+            "estimated_minutes": 45,
+            "label": "ESTIMATE",
+            "assumptions": "Estimated 1 min/student for manual eligibility screening + 13 mins for sheet/calendar/email drafting.",
+        },
+        "audit_history_count": len(logs),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    mem = session.scalar(
+        select(AgentMemory).where(
+            AgentMemory.recruitment_drive_id == drive_id,
+            AgentMemory.scope == "reporting",
+            AgentMemory.memory_key == "execution_report",
+        )
+    )
+    if mem is None:
+        session.add(
+            AgentMemory(
+                recruitment_drive_id=drive_id,
+                scope="reporting",
+                memory_key="execution_report",
+                structured_value=report,
+            )
+        )
+    else:
+        mem.structured_value = report
+    session.flush()
+    return report

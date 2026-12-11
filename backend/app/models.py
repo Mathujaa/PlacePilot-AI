@@ -191,3 +191,21 @@ class AgentMemory(Base):
         UniqueConstraint("recruitment_drive_id", "scope", "memory_key", name="uq_memory_drive_scope_key"),
         Index("ix_memory_scope_key", "scope", "memory_key"),
     )
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recruitment_drive_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("recruitment_drives.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_job_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("agent_jobs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    artifact_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

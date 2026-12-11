@@ -5,8 +5,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.ai_schemas import RecruitmentRequirements
 from app.eligibility import evaluate_drive_eligibility
-from app.models import AgentMemory, RecruitmentDrive, Student
+from app.executors import (
+    create_calendar_event_for_drive,
+    export_recruitment_sheet_for_drive,
+    send_test_email_for_drive,
+)
+from app.models import AgentJob, AgentMemory, RecruitmentDrive, Student
 from app.preparers import prepare_calendar_event_for_drive, prepare_notifications_for_drive
+from app.reporting import create_approval_request_for_job, generate_execution_report_for_job
 
 
 class ToolUnavailableError(RuntimeError):
@@ -154,6 +160,40 @@ def _handle_prepare_calendar_event(session: Session, drive_id: int, _args: dict[
     }
 
 
+def _get_latest_job_id(session: Session, drive_id: int) -> int:
+    job = session.scalar(
+        select(AgentJob).where(AgentJob.recruitment_drive_id == drive_id).order_by(AgentJob.id.desc())
+    )
+    if not job:
+        raise ValueError(f"No AgentJob found for drive {drive_id}")
+    return job.id
+
+
+def _handle_request_approval(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    job_id = _get_latest_job_id(session, drive_id)
+    return create_approval_request_for_job(session, drive_id, job_id)
+
+
+def _handle_export_sheet(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    job_id = _get_latest_job_id(session, drive_id)
+    return export_recruitment_sheet_for_drive(session, drive_id, job_id)
+
+
+def _handle_create_calendar(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    job_id = _get_latest_job_id(session, drive_id)
+    return create_calendar_event_for_drive(session, drive_id, job_id)
+
+
+def _handle_send_test_email(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    job_id = _get_latest_job_id(session, drive_id)
+    return send_test_email_for_drive(session, drive_id, job_id)
+
+
+def _handle_generate_report(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+    job_id = _get_latest_job_id(session, drive_id)
+    return generate_execution_report_for_job(session, drive_id, job_id)
+
+
 def build_tool_registry() -> dict[str, ToolContract]:
     contracts = [
         ToolContract(
@@ -230,7 +270,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="EXPORT_SHEET",
             side_effect="EXTERNAL_FILE",
             requires_approval=True,
-            available=False,
+            available=True,
+            handler=_handle_export_sheet,
         ),
         ToolContract(
             name="send_test_email",
@@ -240,7 +281,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="SEND_EMAIL",
             side_effect="EXTERNAL_NOTIFICATION",
             requires_approval=True,
-            available=False,
+            available=True,
+            handler=_handle_send_test_email,
         ),
         ToolContract(
             name="create_calendar_event",
@@ -250,7 +292,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="CREATE_CALENDAR",
             side_effect="EXTERNAL_CALENDAR",
             requires_approval=True,
-            available=False,
+            available=True,
+            handler=_handle_create_calendar,
         ),
         ToolContract(
             name="request_approval",
@@ -259,8 +302,9 @@ def build_tool_registry() -> dict[str, ToolContract]:
             output_schema=GenericToolPayload,
             permission="REQUEST_APPROVAL",
             side_effect="APPROVAL_GATE",
-            requires_approval=True,
-            available=False,
+            requires_approval=False,
+            available=True,
+            handler=_handle_request_approval,
         ),
         ToolContract(
             name="generate_execution_report",
@@ -270,7 +314,8 @@ def build_tool_registry() -> dict[str, ToolContract]:
             permission="GENERATE_REPORT",
             side_effect="READ_ONLY",
             requires_approval=False,
-            available=False,
+            available=True,
+            handler=_handle_generate_report,
         ),
     ]
     return {c.name: c for c in contracts}

@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any
 from pydantic import ValidationError
@@ -5,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.ai_provider import AIProvider, AIProviderError, detect_prompt_injection
 from app.ai_schemas import ExecutionPlan, RecruitmentRequirements
-from app.models import AgentJob, AuditLog, RecruitmentDrive, ToolExecution
+from app.models import AgentJob, Approval, AuditLog, RecruitmentDrive, ToolExecution
 from app.tools import ToolContract, build_tool_registry
 from app.workflow import JobStatus, transition_job_state
 
@@ -73,7 +75,7 @@ class PlacePilotAgent:
         ai_calls = 0
         tool_calls = 0
 
-        if job.status == JobStatus.QUEUED.value:
+        if job.status in {JobStatus.QUEUED.value, JobStatus.APPROVED.value}:
             transition_job_state(job, JobStatus.RUNNING)
             drive.status = JobStatus.RUNNING.value
 
@@ -192,18 +194,31 @@ class PlacePilotAgent:
                 raise AgentExecutionError(f"Unknown tool {tool_name}")
 
             if contract.requires_approval or step.get("requires_approval"):
-                transition_job_state(job, JobStatus.PENDING_APPROVAL)
-                drive.status = JobStatus.PENDING_APPROVAL.value
-                paused_reason = "APPROVAL_REQUIRED"
-                self._log(
-                    session,
-                    job.id,
-                    "APPROVAL_REQUIRED",
-                    tool_name,
-                    f"Paused at step {step['step_id']} requiring coordinator approval.",
-                    "PAUSED",
+                approved_record = session.scalar(
+                    select(Approval)
+                    .where(Approval.agent_job_id == job.id, Approval.status == "APPROVED")
+                    .order_by(Approval.id.desc())
                 )
-                break
+                if approved_record is None:
+                    transition_job_state(job, JobStatus.PENDING_APPROVAL)
+                    drive.status = JobStatus.PENDING_APPROVAL.value
+                    paused_reason = "APPROVAL_REQUIRED"
+                    self._log(
+                        session,
+                        job.id,
+                        "APPROVAL_REQUIRED",
+                        tool_name,
+                        f"Paused at step {step['step_id']} requiring coordinator approval.",
+                        "PAUSED",
+                    )
+                    break
+                expected_hash = hashlib.sha256(
+                    json.dumps(approved_record.proposed_actions, sort_keys=True).encode("utf-8")
+                ).hexdigest()
+                if expected_hash != approved_record.action_payload_hash:
+                    transition_job_state(job, JobStatus.FAILED, "Approved action payload was altered.")
+                    drive.status = JobStatus.FAILED.value
+                    raise AgentExecutionError("Approved action payload hash mismatch.")
 
             if not contract.available or contract.handler is None:
                 paused_reason = f"TOOL_UNAVAILABLE:{tool_name}"
@@ -269,6 +284,16 @@ class PlacePilotAgent:
                 f"Executed {tool_name} at step {step['step_id']}.",
                 "SUCCESS",
             )
+
+            if tool_name == "request_approval":
+                transition_job_state(job, JobStatus.PENDING_APPROVAL)
+                drive.status = JobStatus.PENDING_APPROVAL.value
+                paused_reason = "APPROVAL_REQUIRED"
+                break
+
+        if job.current_step >= len(steps) and job.status == JobStatus.RUNNING.value:
+            transition_job_state(job, JobStatus.COMPLETED)
+            drive.status = JobStatus.COMPLETED.value
 
         # Force SQLAlchemy JSON mutation detection
         job.execution_plan = {"goal": plan.goal, "steps": steps}

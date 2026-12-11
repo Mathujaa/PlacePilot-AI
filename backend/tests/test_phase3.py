@@ -104,7 +104,7 @@ def test_analyze_extraction_planning_and_safe_tool_execution(phase3_app):
 
     plan_res = client.get(f"/api/jobs/{job_id}/plan")
     assert plan_res.status_code == 200
-    assert len(plan_res.get_json()["execution_plan"]["steps"]) == 6
+    assert len(plan_res.get_json()["execution_plan"]["steps"]) == 10
 
     tools_res = client.get(f"/api/jobs/{job_id}/tools")
     assert tools_res.status_code == 200
@@ -115,6 +115,7 @@ def test_analyze_extraction_planning_and_safe_tool_execution(phase3_app):
         "evaluate_eligibility",
         "prepare_notifications",
         "prepare_calendar_event",
+        "request_approval",
     ]
     assert all(e["status"] == "SUCCEEDED" for e in execs)
 
