@@ -57,7 +57,7 @@ class GeminiAIProvider(AIProvider):
         max_retries: int = 2,
     ):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "").strip()
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        self.model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
 
@@ -68,21 +68,25 @@ class GeminiAIProvider(AIProvider):
 
         self._client = genai.Client(api_key=self.api_key)
 
-    def _call_structured(self, prompt: str, schema_cls: type) -> Any:
+    def _call_structured(
+        self, prompt: str, schema_cls: type, use_response_schema: bool = True
+    ) -> Any:
         from google.genai import types
 
         last_err: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
+                cfg_kwargs: dict[str, Any] = {
+                    "response_mime_type": "application/json",
+                    "temperature": 0.1,
+                    "http_options": types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
+                }
+                if use_response_schema:
+                    cfg_kwargs["response_schema"] = schema_cls
                 response = self._client.models.generate_content(
                     model=self.model,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=schema_cls,
-                        temperature=0.1,
-                        http_options=types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
-                    ),
+                    config=types.GenerateContentConfig(**cfg_kwargs),
                 )
                 raw_text = (response.text or "").strip()
                 if not raw_text:
@@ -143,10 +147,11 @@ class GeminiAIProvider(AIProvider):
             "Generate a step-by-step ExecutionPlan using ONLY tools from the allowed tool list below. "
             "Never invent tool names. Any external action (send_test_email, create_calendar_event, export_recruitment_sheet) "
             "must have requires_approval=true and be preceded by request_approval.\n\n"
+            'Return JSON matching: {"goal": str, "steps": [{"step_id": str, "tool_name": str, "purpose": str, "arguments": {}, "dependencies": [str], "requires_approval": bool}]}.\n\n'
             f"Allowed Tools:\n{tool_summary}\n\n"
             f"Extracted Requirements:\n{req_summary}"
         )
-        return self._call_structured(prompt, ExecutionPlan)
+        return self._call_structured(prompt, ExecutionPlan, use_response_schema=False)
 
 
 class MockAIProvider(AIProvider):

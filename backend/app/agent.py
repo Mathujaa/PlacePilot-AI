@@ -162,6 +162,8 @@ class PlacePilotAgent:
 
         # If coordinator review is flagged, pause before executing tools
         if requirements.needs_coordinator_review:
+            from app.reporting import create_approval_request_for_job
+            create_approval_request_for_job(session, drive.id, job.id)
             transition_job_state(job, JobStatus.PENDING_APPROVAL)
             drive.status = JobStatus.PENDING_APPROVAL.value
             self._log(
