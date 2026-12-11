@@ -6,6 +6,16 @@ PlacePilot AI is an autonomous campus recruitment workflow agent that converts u
 
 ---
 
+## Demo Video
+
+Watch PlacePilot AI in action, demonstrating recruitment notice processing, dynamic AI planning, student eligibility evaluation, human approval, autonomous background execution, artifact generation, and audit logging.
+
+[![Watch Demo Video](https://img.shields.io/badge/Watch-Demo%20Video-4285F4?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/file/d/1JsMZqV27VbNHOpCVC9V1BWOGFKUgu8uz/view?usp=sharing)
+
+**[Click here to watch the complete demo video](https://drive.google.com/file/d/1JsMZqV27VbNHOpCVC9V1BWOGFKUgu8uz/view?usp=sharing)**
+
+---
+
 ## Problem Statement
 Campus placement coordinators manually read unstructured recruitment notices, filter hundreds of student records against eligibility rules, draft personalized notifications, schedule events, and update spreadsheets—a repetitive, error-prone process.
 
