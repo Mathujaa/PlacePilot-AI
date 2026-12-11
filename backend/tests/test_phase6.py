@@ -260,10 +260,14 @@ def test_legacy_pending_approval_recovery(phase6_app):
 
 def test_multiple_sequential_approval_checkpoints(phase6_app):
     from app.reporting import create_approval_request_for_job
+    client = phase6_app.test_client()
+    c_res = client.post("/api/drives", json={"original_notice": "Seq Corp hiring 2026 batch."})
+    drive_id = c_res.get_json()["drive"]["id"]
+    job_id = c_res.get_json()["job"]["id"]
     sf = phase6_app.extensions["session_factory"]
     with session_scope(sf) as session:
-        a1 = create_approval_request_for_job(session, 1, 1, step_id="step_5")
-        a2 = create_approval_request_for_job(session, 1, 1, step_id="step_8")
+        a1 = create_approval_request_for_job(session, drive_id, job_id, step_id="step_5")
+        a2 = create_approval_request_for_job(session, drive_id, job_id, step_id="step_8")
         assert a1["approval_id"] != a2["approval_id"]
         assert a1["reused"] is False
         assert a2["reused"] is False
