@@ -2,8 +2,18 @@ import hashlib
 from flask import Blueprint, current_app, jsonify, request
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from app.agent import AgentExecutionError, PlacePilotAgent
+from app.ai_provider import AIProviderError, GeminiAIProvider
 from app.db import session_scope
-from app.models import AgentJob, Approval, AuditLog, RecruitmentDrive, Student
+from app.document_processor import DocumentProcessingError, extract_text_from_upload
+from app.models import (
+    AgentJob,
+    Approval,
+    AuditLog,
+    RecruitmentDrive,
+    Student,
+    ToolExecution,
+)
 from app.schemas import CreateDriveRequest
 
 api_bp = Blueprint("api", __name__)
@@ -87,7 +97,7 @@ def health_check():
     return jsonify({
         "status": "ok",
         "service": "PlacePilot AI Backend",
-        "phase": 2,
+        "phase": 3,
     }), 200
 
 
@@ -125,20 +135,36 @@ def get_drive(drive_id: int):
 
 @api_bp.post("/api/drives")
 def create_drive():
-    payload = request.get_json(silent=True)
-    if payload is None:
-        return jsonify({"error": "Bad Request", "message": "JSON body is required"}), 400
+    if request.content_type and "multipart/form-data" in request.content_type:
+        uploaded = request.files.get("file")
+        if uploaded is None:
+            return jsonify({"error": "Bad Request", "message": "File is required in multipart upload"}), 400
+        try:
+            normalized_notice = extract_text_from_upload(uploaded.filename or "", uploaded.read())
+        except DocumentProcessingError as exc:
+            return jsonify({"error": "Validation Error", "message": str(exc)}), 422
+        company_name = request.form.get("company_name") or None
+        job_role = request.form.get("job_role") or None
+        application_deadline = request.form.get("application_deadline") or None
+    else:
+        payload = request.get_json(silent=True)
+        if payload is None:
+            return jsonify({"error": "Bad Request", "message": "JSON body is required"}), 400
 
-    try:
-        validated = CreateDriveRequest(**payload)
-    except ValidationError as exc:
-        return jsonify({
-            "error": "Validation Error",
-            "message": "Invalid recruitment drive payload",
-            "details": exc.errors(include_url=False, include_context=False),
-        }), 422
+        try:
+            validated = CreateDriveRequest(**payload)
+        except ValidationError as exc:
+            return jsonify({
+                "error": "Validation Error",
+                "message": "Invalid recruitment drive payload",
+                "details": exc.errors(include_url=False, include_context=False),
+            }), 422
 
-    normalized_notice = validated.original_notice.strip()
+        normalized_notice = validated.original_notice.strip()
+        company_name = validated.company_name
+        job_role = validated.job_role
+        application_deadline = validated.application_deadline
+
     notice_hash = hashlib.sha256(normalized_notice.encode("utf-8")).hexdigest()
     idempotency_key = f"drive:{notice_hash}"
 
@@ -155,11 +181,11 @@ def create_drive():
             }), 409
 
         drive = RecruitmentDrive(
-            company_name=validated.company_name,
-            job_role=validated.job_role,
+            company_name=company_name,
+            job_role=job_role,
             original_notice=normalized_notice,
             notice_content_hash=notice_hash,
-            application_deadline=validated.application_deadline,
+            application_deadline=application_deadline,
             status="QUEUED",
         )
         session.add(drive)
@@ -269,4 +295,94 @@ def dashboard_stats():
             "total_jobs": total_jobs,
             "pending_approvals": pending_approvals,
             "jobs_by_status": jobs_by_status,
+        }), 200
+
+
+@api_bp.post("/api/drives/<int:drive_id>/analyze")
+def analyze_drive(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    provider = current_app.extensions.get("ai_provider")
+    if provider is None:
+        try:
+            provider = GeminiAIProvider()
+        except AIProviderError as exc:
+            return jsonify({"error": "AI Configuration Error", "message": str(exc)}), 503
+
+    agent = PlacePilotAgent(ai_provider=provider)
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+        job = session.scalar(
+            select(AgentJob).where(AgentJob.recruitment_drive_id == drive_id).order_by(AgentJob.id.desc())
+        )
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Associated agent job not found"}), 404
+
+        try:
+            result = agent.analyze_and_plan(session, drive, job)
+        except AgentExecutionError as exc:
+            return jsonify({"error": "Agent Execution Error", "message": str(exc)}), 422
+
+        return jsonify({
+            "drive": _serialize_drive(drive),
+            "job": _serialize_job(job),
+            "result": result,
+        }), 200
+
+
+@api_bp.get("/api/drives/<int:drive_id>/requirements")
+def get_drive_requirements(drive_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        if not drive:
+            return jsonify({"error": "Not Found", "message": "Recruitment drive not found"}), 404
+        return jsonify({
+            "drive_id": drive.id,
+            "extracted_requirements": drive.extracted_requirements,
+        }), 200
+
+
+@api_bp.get("/api/jobs/<int:job_id>/plan")
+def get_job_plan(job_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        return jsonify({
+            "job_id": job.id,
+            "status": job.status,
+            "current_step": job.current_step,
+            "execution_plan": job.execution_plan,
+        }), 200
+
+
+@api_bp.get("/api/jobs/<int:job_id>/tools")
+def get_job_tools(job_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        execs = session.scalars(
+            select(ToolExecution).where(ToolExecution.agent_job_id == job_id).order_by(ToolExecution.id.asc())
+        ).all()
+        return jsonify({
+            "job_id": job.id,
+            "tool_executions": [
+                {
+                    "id": e.id,
+                    "tool_name": e.tool_name,
+                    "validated_input": e.validated_input,
+                    "output": e.output,
+                    "status": e.status,
+                    "idempotency_key": e.idempotency_key,
+                    "error_details": e.error_details,
+                    "started_at": e.started_at.isoformat() if e.started_at else None,
+                    "completed_at": e.completed_at.isoformat() if e.completed_at else None,
+                }
+                for e in execs
+            ],
         }), 200
