@@ -73,12 +73,6 @@ export default function Layout({ children }) {
             </NavLink>
           ))}
         </nav>
-
-        {!collapsed && (
-          <div className="p-4 border-t border-slate-800 text-xs text-slate-400">
-            Track 1 — Autopilot
-          </div>
-        )}
       </aside>
 
       {/* Mobile Drawer */}
