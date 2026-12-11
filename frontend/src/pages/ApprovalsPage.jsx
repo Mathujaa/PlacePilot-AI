@@ -100,6 +100,11 @@ export default function ApprovalsPage() {
                 {(a.proposed_actions || []).map((act, idx) => (
                   <li key={idx}>
                     <strong>{act.tool_name}:</strong> {act.description}
+                    {Array.isArray(act.missing_or_ambiguous_fields) && act.missing_or_ambiguous_fields.length > 0 && (
+                      <div className="mt-1 text-xs text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded border border-amber-200">
+                        <strong>Missing / Ambiguous Fields:</strong> {act.missing_or_ambiguous_fields.join(", ")}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

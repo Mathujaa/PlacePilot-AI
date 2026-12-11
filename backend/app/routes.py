@@ -587,6 +587,13 @@ def approve_action(approval_id: int):
         drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
         if drive:
             drive.status = JobStatus.APPROVED.value
+            acts = approval.proposed_actions or []
+            if any(a.get("type") == "REQUIREMENTS_REVIEW" for a in acts):
+                reqs = dict(drive.extracted_requirements or {})
+                if isinstance(body.get("updated_requirements"), dict):
+                    reqs.update(body["updated_requirements"])
+                reqs["needs_coordinator_review"] = False
+                drive.extracted_requirements = reqs
 
         session.add(
             AuditLog(

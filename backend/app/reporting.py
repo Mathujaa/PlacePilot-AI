@@ -21,19 +21,25 @@ def create_approval_request_for_job(
     drive_id: int,
     job_id: int,
     proposed_actions: list[dict[str, Any]] | None = None,
+    approval_kind: str = "EXTERNAL_ACTIONS",
 ) -> dict[str, Any]:
-    existing = session.scalar(
+    existing_rows = session.scalars(
         select(Approval).where(
             Approval.agent_job_id == job_id,
             Approval.status.in_(["PENDING_APPROVAL", "APPROVED"]),
         )
-    )
-    if existing:
-        return {
-            "approval_id": existing.id,
-            "status": existing.status,
-            "reused": True,
-        }
+    ).all()
+    for row in existing_rows:
+        acts = row.proposed_actions or []
+        is_req_review = any(a.get("type") == "REQUIREMENTS_REVIEW" for a in acts)
+        if (approval_kind == "REQUIREMENTS_REVIEW" and is_req_review) or (
+            approval_kind == "EXTERNAL_ACTIONS" and not is_req_review
+        ):
+            return {
+                "approval_id": row.id,
+                "status": row.status,
+                "reused": True,
+            }
 
     actions = proposed_actions or [
         {"tool_name": "export_recruitment_sheet", "description": "Generate 4-sheet Excel eligibility report"},

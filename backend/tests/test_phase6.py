@@ -174,3 +174,47 @@ def test_authorized_retry_and_cancel_endpoints(phase6_app):
         ).status_code
         == 409
     )
+
+
+def test_requirements_review_does_not_loop_and_enforces_external_approval(phase6_app):
+    client = phase6_app.test_client()
+    sf = phase6_app.extensions["session_factory"]
+    ambig_provider = MockAIProvider(mode="ambiguous")
+    valid_provider = MockAIProvider(mode="valid")
+
+    c_res = client.post(
+        "/api/drives",
+        json={"original_notice": "Ambiguous Corp hiring interns for upcoming season."},
+    )
+    job_id = c_res.get_json()["job"]["id"]
+
+    # 1. Worker pauses for REQUIREMENTS_REVIEW
+    assert process_one_job(sf, ambig_provider, worker_id="worker-1") is True
+    p1 = client.get(f"/api/jobs/{job_id}/progress").get_json()
+    assert p1["status"] == "PENDING_APPROVAL"
+
+    # 2. Coordinator approves REQUIREMENTS_REVIEW
+    app1_id = client.get("/api/approvals/pending").get_json()["approvals"][0]["id"]
+    client.post(
+        f"/api/approvals/{app1_id}/approve",
+        headers={"X-Coordinator-Token": "secret-coord-token"},
+    )
+
+    # 3. Worker resumes, executes safe tools, and pauses at EXTERNAL_ACTIONS approval (no loop!)
+    assert process_one_job(sf, valid_provider, worker_id="worker-1") is True
+    p2 = client.get(f"/api/jobs/{job_id}/progress").get_json()
+    assert p2["status"] == "PENDING_APPROVAL"
+    assert p2["completed_steps"] > 0
+
+    # 4. Coordinator approves EXTERNAL_ACTIONS
+    app2_id = client.get("/api/approvals/pending").get_json()["approvals"][0]["id"]
+    assert app2_id != app1_id
+    client.post(
+        f"/api/approvals/{app2_id}/approve",
+        headers={"X-Coordinator-Token": "secret-coord-token"},
+    )
+
+    # 5. Worker completes the job
+    assert process_one_job(sf, valid_provider, worker_id="worker-1") is True
+    p3 = client.get(f"/api/jobs/{job_id}/progress").get_json()
+    assert p3["status"] == "COMPLETED"

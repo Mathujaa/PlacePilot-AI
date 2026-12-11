@@ -163,7 +163,20 @@ class PlacePilotAgent:
         # If coordinator review is flagged, pause before executing tools
         if requirements.needs_coordinator_review:
             from app.reporting import create_approval_request_for_job
-            create_approval_request_for_job(session, drive.id, job.id)
+            create_approval_request_for_job(
+                session,
+                drive.id,
+                job.id,
+                proposed_actions=[
+                    {
+                        "type": "REQUIREMENTS_REVIEW",
+                        "tool_name": "requirements_review",
+                        "description": "Confirm or clarify missing/ambiguous recruitment criteria before eligibility evaluation.",
+                        "missing_or_ambiguous_fields": requirements.missing_or_ambiguous_fields,
+                    }
+                ],
+                approval_kind="REQUIREMENTS_REVIEW",
+            )
             transition_job_state(job, JobStatus.PENDING_APPROVAL)
             drive.status = JobStatus.PENDING_APPROVAL.value
             self._log(
@@ -196,10 +209,18 @@ class PlacePilotAgent:
                 raise AgentExecutionError(f"Unknown tool {tool_name}")
 
             if contract.requires_approval or step.get("requires_approval"):
-                approved_record = session.scalar(
+                approved_rows = session.scalars(
                     select(Approval)
                     .where(Approval.agent_job_id == job.id, Approval.status == "APPROVED")
                     .order_by(Approval.id.desc())
+                ).all()
+                approved_record = next(
+                    (
+                        r
+                        for r in approved_rows
+                        if not any(a.get("type") == "REQUIREMENTS_REVIEW" for a in (r.proposed_actions or []))
+                    ),
+                    None,
                 )
                 if approved_record is None:
                     transition_job_state(job, JobStatus.PENDING_APPROVAL)
