@@ -275,6 +275,8 @@ class PlacePilotAgent:
                     raw_args.setdefault("scope", "workflow")
                     raw_args.setdefault("memory_key", f"drive_{drive.id}_state")
                     raw_args.setdefault("structured_value", drive.extracted_requirements)
+                elif tool_name == "request_approval":
+                    raw_args["_step_id"] = step["step_id"]
                 validated_in = contract.input_schema(**raw_args).model_dump()
                 raw_out = contract.handler(session, drive.id, validated_in)
                 validated_out = contract.output_schema(**raw_out).model_dump()

@@ -256,3 +256,14 @@ def test_legacy_pending_approval_recovery(phase6_app):
     pending = client.get("/api/approvals/pending").get_json()
     assert pending["total"] == 1
     assert pending["approvals"][0]["proposed_actions"][0]["type"] == "REQUIREMENTS_REVIEW"
+
+
+def test_multiple_sequential_approval_checkpoints(phase6_app):
+    from app.reporting import create_approval_request_for_job
+    sf = phase6_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        a1 = create_approval_request_for_job(session, 1, 1, step_id="step_5")
+        a2 = create_approval_request_for_job(session, 1, 1, step_id="step_8")
+        assert a1["approval_id"] != a2["approval_id"]
+        assert a1["reused"] is False
+        assert a2["reused"] is False

@@ -22,6 +22,7 @@ def create_approval_request_for_job(
     job_id: int,
     proposed_actions: list[dict[str, Any]] | None = None,
     approval_kind: str = "EXTERNAL_ACTIONS",
+    step_id: str | None = None,
 ) -> dict[str, Any]:
     existing_rows = session.scalars(
         select(Approval).where(
@@ -32,19 +33,17 @@ def create_approval_request_for_job(
     for row in existing_rows:
         acts = row.proposed_actions or []
         is_req_review = any(a.get("type") == "REQUIREMENTS_REVIEW" for a in acts)
-        if (approval_kind == "REQUIREMENTS_REVIEW" and is_req_review) or (
-            approval_kind == "EXTERNAL_ACTIONS" and not is_req_review
-        ):
-            return {
-                "approval_id": row.id,
-                "status": row.status,
-                "reused": True,
-            }
+        if approval_kind == "REQUIREMENTS_REVIEW" and is_req_review:
+            return {"approval_id": row.id, "status": row.status, "reused": True}
+        if approval_kind == "EXTERNAL_ACTIONS" and not is_req_review:
+            row_step = acts[0].get("step_id") if acts else None
+            if step_id is None or row_step == step_id:
+                return {"approval_id": row.id, "status": row.status, "reused": True}
 
     actions = proposed_actions or [
-        {"tool_name": "export_recruitment_sheet", "description": "Generate 4-sheet Excel eligibility report"},
-        {"tool_name": "create_calendar_event", "description": "Generate importable .ics calendar event"},
-        {"tool_name": "send_test_email", "description": "Send test notification to authorized demo recipient"},
+        {"tool_name": "export_recruitment_sheet", "description": "Generate 4-sheet Excel eligibility report", "step_id": step_id},
+        {"tool_name": "create_calendar_event", "description": "Generate importable .ics calendar event", "step_id": step_id},
+        {"tool_name": "send_test_email", "description": "Send test notification to authorized demo recipient", "step_id": step_id},
     ]
     canonical = json.dumps(actions, sort_keys=True)
     payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -118,6 +117,25 @@ def recover_legacy_pending_approvals(session: Session) -> list[int]:
                     event_type="APPROVAL_RECOVERED",
                     action="recover_legacy_pending_approvals",
                     decision_summary=f"Restored pending REQUIREMENTS_REVIEW approval #{res['approval_id']}.",
+                    status="SUCCESS",
+                )
+            )
+            recovered_ids.append(res["approval_id"])
+        elif job.current_step > 0:
+            step_key = f"step_{job.current_step}"
+            res = create_approval_request_for_job(
+                session,
+                job.recruitment_drive_id,
+                job.id,
+                approval_kind="EXTERNAL_ACTIONS",
+                step_id=step_key,
+            )
+            session.add(
+                AuditLog(
+                    agent_job_id=job.id,
+                    event_type="APPROVAL_RECOVERED",
+                    action="recover_sequential_approval",
+                    decision_summary=f"Restored pending EXTERNAL_ACTIONS approval #{res['approval_id']} for {step_key}.",
                     status="SUCCESS",
                 )
             )

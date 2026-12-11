@@ -215,7 +215,9 @@ export default function AgentMonitorPage() {
               ) : (
                 <ol className="space-y-2.5">
                   {(plan.steps || []).map((step, idx) => {
-                    const exec = tools.find((t) => t.tool_name === step.tool_name);
+                    const exec = tools.find(
+                      (t) => t.idempotency_key === `job:${progress.job_id}:step:${step.step_id}:${step.tool_name}`
+                    );
                     const stepStatus = exec?.status || (idx < progress.current_step ? "COMPLETED" : step.status);
                     return (
                       <li

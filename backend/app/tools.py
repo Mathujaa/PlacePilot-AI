@@ -169,9 +169,11 @@ def _get_latest_job_id(session: Session, drive_id: int) -> int:
     return job.id
 
 
-def _handle_request_approval(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
+def _handle_request_approval(session: Session, drive_id: int, args: dict[str, Any]) -> dict[str, Any]:
     job_id = _get_latest_job_id(session, drive_id)
-    return create_approval_request_for_job(session, drive_id, job_id)
+    return create_approval_request_for_job(
+        session, drive_id, job_id, step_id=args.get("_step_id")
+    )
 
 
 def _handle_export_sheet(session: Session, drive_id: int, _args: dict[str, Any]) -> dict[str, Any]:
