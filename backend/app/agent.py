@@ -135,6 +135,7 @@ class PlacePilotAgent:
                     "description": c.description,
                     "requires_approval": c.requires_approval,
                     "available": c.available,
+                    "input_schema": c.input_schema.model_json_schema(),
                 }
                 for c in self.registry.values()
             ]
@@ -265,7 +266,15 @@ class PlacePilotAgent:
                 continue
 
             try:
-                validated_in = contract.input_schema(**(step.get("arguments") or {})).model_dump()
+                raw_args = dict(step.get("arguments") or {})
+                if tool_name == "read_agent_memory":
+                    raw_args.setdefault("scope", "workflow")
+                    raw_args.setdefault("memory_key", f"drive_{drive.id}_state")
+                elif tool_name == "write_agent_memory":
+                    raw_args.setdefault("scope", "workflow")
+                    raw_args.setdefault("memory_key", f"drive_{drive.id}_state")
+                    raw_args.setdefault("structured_value", drive.extracted_requirements)
+                validated_in = contract.input_schema(**raw_args).model_dump()
                 raw_out = contract.handler(session, drive.id, validated_in)
                 validated_out = contract.output_schema(**raw_out).model_dump()
             except (ValidationError, Exception) as exc:

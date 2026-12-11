@@ -148,6 +148,7 @@ class GeminiAIProvider(AIProvider):
                     "name": t["name"],
                     "description": t["description"],
                     "requires_approval": t["requires_approval"],
+                    "input_schema": t.get("input_schema", {}),
                 }
                 for t in available_tools
             ],
