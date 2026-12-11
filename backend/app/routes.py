@@ -106,7 +106,7 @@ def health_check():
     return jsonify({
         "status": "ok",
         "service": "PlacePilot AI Backend",
-        "phase": 5,
+        "phase": 6,
     }), 200
 
 
@@ -745,3 +745,151 @@ def get_job_report(job_id: int):
         if not mem:
             return jsonify({"error": "Not Found", "message": "Execution report not generated yet"}), 404
         return jsonify({"job_id": job_id, "report": mem.structured_value}), 200
+
+
+@api_bp.get("/api/worker/status")
+def worker_status():
+    ttl = int(os.getenv("WORKER_HEARTBEAT_TTL_SECONDS", "15"))
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        heartbeats = session.scalars(
+            select(AgentMemory).where(
+                AgentMemory.recruitment_drive_id.is_(None),
+                AgentMemory.scope == "worker",
+            )
+        ).all()
+
+        now = datetime.now(timezone.utc)
+        latest_hb: str | None = None
+        online = False
+        for hb in heartbeats:
+            val = hb.structured_value or {}
+            ts_str = val.get("last_heartbeat")
+            if ts_str:
+                ts = datetime.fromisoformat(ts_str)
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if latest_hb is None or ts_str > latest_hb:
+                    latest_hb = ts_str
+                if (now - ts).total_seconds() <= ttl:
+                    online = True
+
+        rows = session.execute(
+            select(AgentJob.status, func.count(AgentJob.id)).group_by(AgentJob.status)
+        ).all()
+        counts = {s: c for s, c in rows}
+
+        return jsonify({
+            "worker_status": "ONLINE" if online else "OFFLINE",
+            "last_heartbeat": latest_hb,
+            "queued_jobs": counts.get("QUEUED", 0),
+            "running_jobs": counts.get("RUNNING", 0),
+            "pending_approvals": counts.get("PENDING_APPROVAL", 0),
+            "completed_jobs": counts.get("COMPLETED", 0),
+            "failed_jobs": counts.get("FAILED", 0),
+        }), 200
+
+
+@api_bp.get("/api/jobs/<int:job_id>/progress")
+def job_progress(job_id: int):
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+
+        steps = (job.execution_plan or {}).get("steps", [])
+        total_steps = len(steps)
+        completed_steps = min(
+            total_steps,
+            max(job.current_step, sum(1 for s in steps if s.get("status") == "COMPLETED")),
+        )
+        pct = round((completed_steps / total_steps) * 100.0, 2) if total_steps > 0 else 0.0
+
+        duration = None
+        if job.started_at:
+            end_ts = job.completed_at or datetime.now(timezone.utc)
+            s_ts = job.started_at if job.started_at.tzinfo else job.started_at.replace(tzinfo=timezone.utc)
+            e_ts = end_ts if end_ts.tzinfo else end_ts.replace(tzinfo=timezone.utc)
+            duration = round((e_ts - s_ts).total_seconds(), 3)
+
+        return jsonify({
+            "job_id": job.id,
+            "status": job.status,
+            "current_step": job.current_step,
+            "last_completed_step": job.last_completed_step,
+            "completed_steps": completed_steps,
+            "total_steps": total_steps,
+            "progress_percentage": pct,
+            "execution_duration_seconds": duration,
+            "attempt_count": job.attempt_count,
+            "max_retries": job.max_retries,
+            "error_message": job.error_message,
+        }), 200
+
+
+@api_bp.post("/api/jobs/<int:job_id>/retry")
+def retry_failed_job(job_id: int):
+    auth_err = _require_coordinator_auth()
+    if auth_err:
+        return auth_err
+
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        if job.status != JobStatus.FAILED.value:
+            return jsonify({"error": "Conflict", "message": f"Only FAILED jobs can be retried (current: {job.status})"}), 409
+
+        transition_job_state(job, JobStatus.QUEUED)
+        job.next_retry_at = None
+        job.attempt_count = 0
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        if drive:
+            drive.status = JobStatus.QUEUED.value
+
+        session.add(
+            AuditLog(
+                agent_job_id=job.id,
+                event_type="MANUAL_RETRY",
+                action="retry_job",
+                decision_summary="Coordinator manually queued failed job for retry.",
+                status="SUCCESS",
+            )
+        )
+        session.flush()
+        return jsonify({"job": _serialize_job(job)}), 200
+
+
+@api_bp.post("/api/jobs/<int:job_id>/cancel")
+def cancel_job(job_id: int):
+    auth_err = _require_coordinator_auth()
+    if auth_err:
+        return auth_err
+
+    sf = current_app.extensions["session_factory"]
+    with session_scope(sf) as session:
+        job = session.get(AgentJob, job_id)
+        if not job:
+            return jsonify({"error": "Not Found", "message": "Agent job not found"}), 404
+        try:
+            transition_job_state(job, JobStatus.CANCELLED)
+        except InvalidStateTransitionError as exc:
+            return jsonify({"error": "Conflict", "message": str(exc)}), 409
+
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        if drive:
+            drive.status = JobStatus.CANCELLED.value
+
+        session.add(
+            AuditLog(
+                agent_job_id=job.id,
+                event_type="JOB_CANCELLED",
+                action="cancel_job",
+                decision_summary="Coordinator cancelled job.",
+                status="SUCCESS",
+            )
+        )
+        session.flush()
+        return jsonify({"job": _serialize_job(job)}), 200

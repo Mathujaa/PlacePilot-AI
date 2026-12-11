@@ -378,7 +378,12 @@ def send_test_email_for_drive(
             client.starttls()
         if smtp_user and smtp_pass and hasattr(client, "login"):
             client.login(smtp_user, smtp_pass)
-        client.send_message(msg)
+        try:
+            client.send_message(msg)
+        except Exception as exc:
+            raise RuntimeError(
+                "Uncertain SMTP delivery outcome; manual reconciliation required."
+            ) from exc
     finally:
         if hasattr(client, "quit"):
             try:

@@ -11,4 +11,4 @@ def test_health_endpoint(tmp_path):
     data = response.get_json()
     assert data["status"] == "ok"
     assert data["service"] == "PlacePilot AI Backend"
-    assert data["phase"] == 5
+    assert data["phase"] == 6

@@ -30,9 +30,31 @@ def create_session_factory(engine):
     )
 
 
+def _ensure_agent_job_columns(engine) -> None:
+    if not str(engine.url).startswith("sqlite"):
+        return
+    new_cols = {
+        "worker_id": "VARCHAR(128)",
+        "claimed_at": "DATETIME",
+        "last_heartbeat": "DATETIME",
+        "lease_expires_at": "DATETIME",
+        "next_retry_at": "DATETIME",
+        "last_completed_step": "INTEGER NOT NULL DEFAULT 0",
+    }
+    with engine.begin() as conn:
+        rows = conn.exec_driver_sql("PRAGMA table_info(agent_jobs);").fetchall()
+        existing = {r[1] for r in rows}
+        for col_name, col_type in new_cols.items():
+            if col_name not in existing:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE agent_jobs ADD COLUMN {col_name} {col_type};"
+                )
+
+
 def init_db(engine) -> None:
     import app.models  # noqa: F401
     Base.metadata.create_all(bind=engine)
+    _ensure_agent_job_columns(engine)
 
 
 @contextmanager
