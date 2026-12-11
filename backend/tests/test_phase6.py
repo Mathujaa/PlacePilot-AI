@@ -218,3 +218,41 @@ def test_requirements_review_does_not_loop_and_enforces_external_approval(phase6
     assert process_one_job(sf, valid_provider, worker_id="worker-1") is True
     p3 = client.get(f"/api/jobs/{job_id}/progress").get_json()
     assert p3["status"] == "COMPLETED"
+
+
+def test_legacy_pending_approval_recovery(phase6_app):
+    client = phase6_app.test_client()
+    sf = phase6_app.extensions["session_factory"]
+    from app.models import Approval, RecruitmentDrive
+
+    c_res = client.post(
+        "/api/drives",
+        json={"original_notice": "Legacy Corp hiring 2026 batch."},
+    )
+    drive_id = c_res.get_json()["drive"]["id"]
+    job_id = c_res.get_json()["job"]["id"]
+
+    # Simulate legacy state: job PENDING_APPROVAL at step 0, needs_coordinator_review=True,
+    # and a legacy APPROVED external-actions record
+    with session_scope(sf) as session:
+        drive = session.get(RecruitmentDrive, drive_id)
+        drive.extracted_requirements = {
+            "company_name": "Legacy Corp",
+            "needs_coordinator_review": True,
+            "missing_or_ambiguous_fields": ["minimum_cgpa"],
+        }
+        job = session.get(AgentJob, job_id)
+        job.status = "PENDING_APPROVAL"
+        job.current_step = 0
+        session.add(
+            Approval(
+                agent_job_id=job_id,
+                proposed_actions=[{"tool_name": "send_test_email"}],
+                action_payload_hash="legacy-hash",
+                status="APPROVED",
+            )
+        )
+
+    pending = client.get("/api/approvals/pending").get_json()
+    assert pending["total"] == 1
+    assert pending["approvals"][0]["proposed_actions"][0]["type"] == "REQUIREMENTS_REVIEW"

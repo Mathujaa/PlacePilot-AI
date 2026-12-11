@@ -65,6 +65,68 @@ def create_approval_request_for_job(
     }
 
 
+def recover_legacy_pending_approvals(session: Session) -> list[int]:
+    """Recover jobs stuck in PENDING_APPROVAL without a pending Approval record."""
+    recovered_ids: list[int] = []
+    stuck_jobs = session.scalars(
+        select(AgentJob).where(AgentJob.status == "PENDING_APPROVAL")
+    ).all()
+
+    for job in stuck_jobs:
+        has_pending = session.scalar(
+            select(Approval).where(
+                Approval.agent_job_id == job.id,
+                Approval.status == "PENDING_APPROVAL",
+            )
+        )
+        if has_pending:
+            continue
+
+        drive = session.get(RecruitmentDrive, job.recruitment_drive_id)
+        reqs = (drive.extracted_requirements or {}) if drive else {}
+        if reqs.get("needs_coordinator_review"):
+            # Supersede any legacy APPROVED external-action record created at step 0
+            legacy_approved = session.scalars(
+                select(Approval).where(
+                    Approval.agent_job_id == job.id,
+                    Approval.status == "APPROVED",
+                )
+            ).all()
+            for old in legacy_approved:
+                acts = old.proposed_actions or []
+                if not any(a.get("type") == "REQUIREMENTS_REVIEW" for a in acts):
+                    old.status = "SUPERSEDED"
+                    old.reason = "Superseded by separated REQUIREMENTS_REVIEW gate."
+
+            res = create_approval_request_for_job(
+                session,
+                job.recruitment_drive_id,
+                job.id,
+                proposed_actions=[
+                    {
+                        "type": "REQUIREMENTS_REVIEW",
+                        "tool_name": "requirements_review",
+                        "description": "Confirm or clarify missing/ambiguous recruitment criteria before eligibility evaluation.",
+                        "missing_or_ambiguous_fields": reqs.get("missing_or_ambiguous_fields", []),
+                    }
+                ],
+                approval_kind="REQUIREMENTS_REVIEW",
+            )
+            session.add(
+                AuditLog(
+                    agent_job_id=job.id,
+                    event_type="APPROVAL_RECOVERED",
+                    action="recover_legacy_pending_approvals",
+                    decision_summary=f"Restored pending REQUIREMENTS_REVIEW approval #{res['approval_id']}.",
+                    status="SUCCESS",
+                )
+            )
+            recovered_ids.append(res["approval_id"])
+
+    session.flush()
+    return recovered_ids
+
+
 def generate_execution_report_for_job(
     session: Session,
     drive_id: int,

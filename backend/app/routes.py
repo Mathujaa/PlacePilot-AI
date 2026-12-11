@@ -541,8 +541,10 @@ def _require_coordinator_auth():
 
 @api_bp.get("/api/approvals/pending")
 def list_pending_approvals():
+    from app.reporting import recover_legacy_pending_approvals
     sf = current_app.extensions["session_factory"]
     with session_scope(sf) as session:
+        recover_legacy_pending_approvals(session)
         rows = session.scalars(
             select(Approval).where(Approval.status == "PENDING_APPROVAL").order_by(Approval.id.asc())
         ).all()
